@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<script>(function(){try{var t=localStorage.getItem("portal-theme");if(t!=="light"&&t!=="dark")t="light";document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>推理部署配置规划器 · AI Infra Tools · Anger</title>
+<meta name="description" content="选择模型、SLA（QPS / TTFT / TPOT）、推理引擎与 GPU，估算满足指标的副本数、卡数、TP/PP/EP 与 P/D 分离配比。"/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="/assets/portal.css?v=aiinfra7"/>
+<style>
+  .paper{
+    --p-ink:var(--ink,var(--text,#1d2433)); --p-muted:var(--muted,#5d6678);
+    --p-border:var(--border,var(--line,#d5dde8)); --p-accent:var(--accent,#2b6ea8);
+    --p-soft:color-mix(in srgb,var(--p-ink) 5%,transparent);
+    font:15px/1.6 "IBM Plex Sans","Noto Sans SC",sans-serif; color:var(--p-ink);
+    max-width:1180px; margin:0 auto; padding:8px 0 56px;
+  }
+  [data-theme="dark"] .paper{ --p-ink:var(--ink,var(--text,#e6e9f0)); --p-muted:var(--muted,#9aa5b8); --p-border:var(--border,#2a3140); --p-accent:var(--accent,#6cb2f0); }
+  .paper h1{font-size:1.6rem;margin:6px 0 10px}
+  .paper .badge{display:inline-block;font-size:.75rem;color:var(--p-accent);border:1px solid var(--p-border);background:var(--p-soft);padding:.2rem .6rem;border-radius:999px;margin-bottom:.5rem}
+  .paper .source{font-size:.9rem;border:1px solid var(--p-border);border-left:4px solid var(--p-accent);border-radius:0 10px 10px 0;padding:.75rem 1rem;margin:0 0 1rem;background:var(--p-soft)}
+  .paper a{color:var(--p-accent)}
+  .ip-layout{display:grid;grid-template-columns:minmax(280px,380px) minmax(0,1fr);gap:1rem;align-items:start}
+  .ip-panel{border:1px solid var(--p-border);border-radius:12px;background:var(--p-soft);padding:.85rem}
+  .ip-panel h2{font-size:.95rem;margin:.2rem 0 .55rem}
+  .ip-panel details{margin:.3rem 0 .55rem}
+  .ip-panel summary{cursor:pointer;font-weight:600;font-size:.85rem;margin-bottom:.35rem;color:var(--p-muted)}
+  .ip-row{display:grid;grid-template-columns:1fr 1fr;gap:.45rem;margin-bottom:.4rem}
+  .ip-row.one{grid-template-columns:1fr}
+  .ip-field label{display:block;font-size:.75rem;color:var(--p-muted);margin-bottom:.15rem}
+  .ip-field input, .ip-field select{
+    width:100%;box-sizing:border-box;padding:.4rem .5rem;border:1px solid var(--p-border);border-radius:8px;
+    background:transparent;color:var(--p-ink);font:inherit
+  }
+  .ip-field select option{color:#1d2433}
+  .ip-hint{font-size:.75rem;color:var(--p-muted);margin:.1rem 0 .5rem}
+  .ip-status{margin:0 0 .8rem;padding:.6rem .75rem;border-radius:8px;border:1px solid var(--p-border);font-size:.9rem}
+  .ip-status.ok{border-color:#16a34a;background:color-mix(in srgb,#16a34a 12%,transparent)}
+  .ip-status.bad{border-color:#dc2626;background:color-mix(in srgb,#dc2626 12%,transparent)}
+  .ip-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.6rem;margin-bottom:.8rem}
+  .ip-kpi{border:1px solid var(--p-border);border-radius:10px;padding:.55rem .7rem;background:var(--p-soft)}
+  .ip-kpi .k{font-size:.75rem;color:var(--p-muted)}
+  .ip-kpi .v{font-size:1.35rem;font-weight:700;font-family:"IBM Plex Mono",ui-monospace,monospace}
+  .ip-kpi .s{font-size:.75rem;color:var(--p-muted)}
+  .ip-pools{display:grid;grid-template-columns:1fr 1fr;gap:.6rem;margin-bottom:.8rem}
+  .ip-pool{border:1px solid var(--p-border);border-radius:10px;padding:.6rem .8rem}
+  .ip-pool h3{font-size:.9rem;margin:0 0 .35rem}
+  .ip-pool .par{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.85rem}
+  .ip-warn{font-size:.85rem;margin:0 0 .8rem;padding-left:1.1rem}
+  .ip-warn li{color:#b45309}
+  [data-theme="dark"] .ip-warn li{color:#fbbf24}
+  .ip-tips{font-size:.87rem;margin:0 0 .9rem;padding-left:1.1rem}
+  .ip-table{width:100%;border-collapse:collapse;font-size:.8rem;font-family:"IBM Plex Mono",ui-monospace,monospace}
+  .ip-table th,.ip-table td{border-bottom:1px solid var(--p-border);padding:.3rem .35rem;text-align:right;white-space:nowrap}
+  .ip-table th:first-child,.ip-table td:first-child,.ip-table td.l{text-align:left}
+  .ip-table tr.best td{font-weight:700;color:var(--p-accent)}
+  .ip-scroll{overflow-x:auto}
+  .ip-foot{font-size:.85rem;color:var(--p-muted);margin-top:1.2rem;padding-top:.8rem;border-top:1px dashed var(--p-border)}
+  .ip-foot code{font-size:.8rem}
+  @media (max-width:960px){.ip-layout{grid-template-columns:1fr}.ip-kpis{grid-template-columns:1fr 1fr}.ip-pools{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="site-header"><a class="brand" href="/">Anger</a><nav class="nav">
+<a class="active" href="/topics/ai-system-performance/">AI Perf</a>
+<a href="/topics/robot/">Robot</a>
+<a href="/topics/perf-observability/">可观测性</a>
+<a href="/topics/ai-native/">AI Native</a>
+<a href="/topics/ai-tutorials/">AI 教程</a>
+<a href="/wiki/">Wiki</a><a href="/blog/">Blog</a>
+<button type="button" class="theme-toggle" data-theme-toggle>浅色</button></nav></header>
+<header class="page-head"><div class="crumb"><a href="/">首页</a> / <a href="/topics/ai-system-performance/">AI System Performance</a> / <a href="/topics/ai-system-performance/ai-infra/">AI Infra</a> / <a href="/topics/ai-system-performance/ai-infra/ai-infra-tools/">AI Infra Tools</a> / 推理部署配置规划器</div></header>
+</div>
+<main class="wrap paper">
+<div class="badge">AI Infra Tools · 容量规划</div>
+<h1>推理部署配置规划器</h1>
+<div class="source">
+  输入模型、SLA（QPS / TTFT / TPOT）、推理引擎和 GPU，输出满足指标的最少卡数部署：副本数、每个 worker 的 TP / PP / attention-DP / EP，以及 P/D 分离的 xPyD 配比。
+  算法是 roofline × 引擎效率系数 + 通信模型 + 排队模型，思路参考
+  <a href="https://github.com/ai-dynamo/aiconfigurator" target="_blank" rel="noopener">NVIDIA AIConfigurator</a>、
+  <a href="https://github.com/pochenai/llm-inference-calculator" target="_blank" rel="noopener">llm-inference-calculator</a>、
+  <a href="https://github.com/astra-sim/GenZ-LLM-Analyzer" target="_blank" rel="noopener">GenZ / ECHELON</a>。结果是部署起点，需实测校准。
+</div>
+
+<div class="ip-layout">
+  <aside class="ip-panel">
+    <h2>模型</h2>
+    <div class="ip-row one"><div class="ip-field"><select id="model"></select></div></div>
+    <div class="ip-hint" id="modelInfo"></div>
+    <div class="ip-row">
+      <div class="ip-field"><label>权重精度</label><select id="wbits"><option value="4">FP4 / MXFP4</option><option value="8">FP8</option><option value="16">BF16</option></select></div>
+      <div class="ip-field"><label>KV cache 精度</label><select id="kvbits"><option value="8">FP8</option><option value="16">BF16</option></select></div>
+    </div>
+
+    <h2>负载与 SLA</h2>
+    <div class="ip-row">
+      <div class="ip-field"><label>输入长度 ISL（tokens）</label><input id="isl" type="number" min="1" value="4096"/></div>
+      <div class="ip-field"><label>输出长度 OSL（tokens）</label><input id="osl" type="number" min="1" value="1024"/></div>
+    </div>
+    <div class="ip-row">
+      <div class="ip-field"><label>目标 QPS（请求/秒）</label><input id="qps" type="number" min="0.01" step="any" value="16"/></div>
+      <div class="ip-field"><label>部署模式</label><select id="mode"><option value="auto">自动（agg / P/D 取优）</option><option value="agg">聚合 agg</option><option value="disagg">P/D 分离</option></select></div>
+    </div>
+    <div class="ip-row">
+      <div class="ip-field"><label>TTFT 上限（ms）</label><input id="ttft" type="number" min="1" value="2000"/></div>
+      <div class="ip-field"><label>TPOT 上限（ms）</label><input id="tpot" type="number" min="1" value="50"/></div>
+    </div>
+
+    <h2>推理引擎</h2>
+    <div class="ip-row one"><div class="ip-field"><select id="engine"></select></div></div>
+    <details>
+      <summary>引擎效率系数（可按实测校准）</summary>
+      <div class="ip-row">
+        <div class="ip-field"><label>prefill MFU</label><input id="e_mfu" type="number" step="0.01" min="0.01" max="1"/></div>
+        <div class="ip-field"><label>decode 带宽利用率</label><input id="e_mbu" type="number" step="0.01" min="0.01" max="1"/></div>
+      </div>
+      <div class="ip-row">
+        <div class="ip-field"><label>每步固定开销（ms）</label><input id="e_over" type="number" step="0.5" min="0"/></div>
+        <div class="ip-field"><label>显存可用比例</label><input id="e_mem" type="number" step="0.01" min="0.5" max="0.98"/></div>
+      </div>
+      <div class="ip-row">
+        <div class="ip-field"><label>通信与计算重叠比例</label><input id="e_ovl" type="number" step="0.05" min="0" max="0.95"/></div>
+      </div>
+    </details>
+
+    <h2>GPU</h2>
+    <div class="ip-row one"><div class="ip-field"><select id="gpu"></select></div></div>
+    <div class="ip-hint" id="gpuHint"></div>
+    <details id="gpuDetails">
+      <summary>GPU 规格（可编辑）</summary>
+      <div class="ip-row">
+        <div class="ip-field"><label>显存（GB）</label><input id="g_mem" type="number" step="any"/></div>
+        <div class="ip-field"><label>HBM 带宽（TB/s）</label><input id="g_bw" type="number" step="any"/></div>
+      </div>
+      <div class="ip-row">
+        <div class="ip-field"><label>BF16 TFLOPS（稠密）</label><input id="g_bf16" type="number" step="any"/></div>
+        <div class="ip-field"><label>FP8 TFLOPS</label><input id="g_fp8" type="number" step="any"/></div>
+      </div>
+      <div class="ip-row">
+        <div class="ip-field"><label>FP4 TFLOPS（空=不支持）</label><input id="g_fp4" type="number" step="any"/></div>
+        <div class="ip-field"><label>scale-up 域（卡）</label><input id="g_dom" type="number" step="1" min="1"/></div>
+      </div>
+      <div class="ip-row">
+        <div class="ip-field"><label>scale-up 单向带宽（GB/s/卡）</label><input id="g_up" type="number" step="any"/></div>
+        <div class="ip-field"><label>scale-out 带宽（GB/s/卡）</label><input id="g_out" type="number" step="any"/></div>
+      </div>
+    </details>
+    <div class="ip-row">
+      <div class="ip-field"><label>单 worker 卡数上限</label><select id="maxw"><option value="0">自动</option><option>8</option><option>16</option><option>32</option><option>64</option><option>128</option></select></div>
+    </div>
+  </aside>
+
+  <section>
+    <div id="status" class="ip-status"></div>
+    <div id="result"></div>
+    <h2 style="font-size:1rem;margin:1rem 0 .4rem">候选配置（按总卡数排序）</h2>
+    <div class="ip-scroll"><table class="ip-table" id="cands"></table></div>
+    <div class="ip-foot">
+      <p><strong>估算方法</strong>：prefill 取 <code>max(FLOPs / (卡数·峰值·MFU), 权重字节 / 带宽)</code>；decode 单步读取稠密权重、被触达的专家权重（比例 <code>1−(1−k/E)^B</code>）、KV cache 与线性注意力状态，除以 <code>HBM 带宽·利用率</code>，再加 TP all-reduce / EP all-to-all / PP 通信（超出 scale-up 域走 scale-out）与每步开销。
+        Decode batch 在 TPOT 与显存两个约束下取最大；prefill 按 M/D/1 排队保证 TTFT；agg 模式下 prefill 占用的时间片按 <code>1/(1−f)</code> 拉长 decode 步。
+        MoE worker 满足 <code>TP × DP = EP</code>（attention 与 MoE 用同一批卡），P/D 分离的副本是最小 xPyD 单元。</p>
+      <p><strong>已知限制</strong>：效率系数是经验值；不建模投机解码、prefix cache 命中、长度分布与 PD 间 KV 传输拥塞。真武 M890P 的算力按官方“性能提升 3 倍”口径估算（BF16≈375 TFLOPS，FP8/FP4 逐级翻倍），HBM 带宽未公开，暂按 4.0 TB/s 估算。</p>
+      <p>源码与测试：<a href="https://github.com/happyAnger66-an/AiTools/tree/main/tools/inference-planner" target="_blank" rel="noopener">AiTools/tools/inference-planner</a></p>
+    </div>
+  </section>
+</div>
+</main>
+<script src="planner.js"></script>
+<script>
+(function () {
+  const P = window.InferencePlanner;
+  const $ = (id) => document.getElementById(id);
+  const fill = (sel, obj) => { sel.innerHTML = Object.entries(obj).map(([k, v]) => `<option value="${k}">${v.name}</option>`).join(''); };
+  fill($('model'), P.MODELS); fill($('engine'), P.ENGINES); fill($('gpu'), P.GPUS);
+  $('engine').value = 'sglang';
+
+  const fmtB = (n) => n >= 1e12 ? (n / 1e12).toFixed(2) + 'T' : (n / 1e9).toFixed(1) + 'B';
+  const num = (id) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : null; };
+
+  function loadModel() {
+    const m = P.MODELS[$('model').value];
+    $('wbits').value = String(m.defaultWeightBits);
+    showModelInfo();
+  }
+  function showModelInfo() {
+    const m = P.MODELS[$('model').value];
+    const d = P.modelDerived(m, quant());
+    const moe = m.numExperts ? `MoE ${m.numExperts} 专家 top-${m.expertsPerToken}` : 'Dense';
+    $('modelInfo').textContent = `${fmtB(m.totalParams)} 总参 / ${fmtB(d.activeParams)} 激活 · ${moe} · 权重 ${(d.weightBytes / 1e9).toFixed(0)} GB · KV ${(d.kvBytesPerToken / 1024).toFixed(1)} KB/token` + (d.stateBytesPerSeq ? ` · 线性注意力状态 ${(d.stateBytesPerSeq / 1e6).toFixed(0)} MB/序列` : '');
+  }
+  function loadEngine() {
+    const e = P.ENGINES[$('engine').value];
+    $('e_mfu').value = e.prefillMfu; $('e_mbu').value = e.decodeMbu; $('e_over').value = e.stepOverheadMs;
+    $('e_mem').value = e.memUtil; $('e_ovl').value = e.commOverlap;
+  }
+  function loadGpu() {
+    const g = P.GPUS[$('gpu').value];
+    $('g_mem').value = g.memGB; $('g_bw').value = g.hbmTBps ?? '';
+    $('g_bf16').value = g.tflops.bf16 ?? ''; $('g_fp8').value = g.tflops.fp8 ?? ''; $('g_fp4').value = g.tflops.fp4 ?? '';
+    $('g_dom').value = g.scaleUpDomain; $('g_up').value = g.scaleUpGBps; $('g_out').value = g.scaleOutGBps;
+    $('gpuHint').textContent = g.estimated.length ? `注意：${g.estimated.join(' / ')} 为估算值，可在下方修改` : '';
+    $('gpuDetails').open = g.estimated.length > 0;
+  }
+  function quant() { return { weightBits: +$('wbits').value, kvBits: +$('kvbits').value, stateBits: 32 }; }
+  function engine() {
+    const e = P.ENGINES[$('engine').value];
+    return { ...e, prefillMfu: num('e_mfu'), decodeMbu: num('e_mbu'), stepOverheadMs: num('e_over'), memUtil: num('e_mem'), commOverlap: num('e_ovl') };
+  }
+  function gpu() {
+    const g = P.GPUS[$('gpu').value];
+    const edited = ['g_bw', 'g_bf16'].some((id, i) => num(id) !== [g.hbmTBps, g.tflops.bf16][i]);
+    return {
+      ...g, memGB: num('g_mem'), hbmTBps: num('g_bw'),
+      tflops: { bf16: num('g_bf16'), fp8: num('g_fp8'), fp4: num('g_fp4') },
+      scaleUpDomain: num('g_dom'), scaleUpGBps: num('g_up'), scaleOutGBps: num('g_out'),
+      estimated: edited ? [] : g.estimated,
+    };
+  }
+
+  const par = (w) => `TP${w.tp} · PP${w.pp} · DP${w.dp}` + (w.ep > 1 ? ` · EP${w.ep}` : '') + ` = ${w.gpus} 卡`;
+  const shape = (c) => c.mode === 'agg' ? `${c.replicas} × agg` : `${c.replicas} × (${c.prefill.workersPerReplica}P${c.decode.workersPerReplica}D)`;
+
+  function tips(c, g, m) {
+    const out = [];
+    const d = c.decode.worker, p = c.prefill.worker;
+    if (m.numExperts && d.dp > 1) out.push(`Decode 用 attention DP${d.dp} + EP${d.ep}：MoE 权重按专家切分，KV 按 DP 分片，避免 MLA/DSA 的 latent KV 在 TP 间重复存储（DeepSeek / SGLang large-EP 部署的做法）。`);
+    if (c.mode === 'disagg' && p.tp > d.tp) out.push(`Prefill 偏算力瓶颈，用更大 TP（TP${p.tp}）压低单请求 TTFT；decode 偏带宽瓶颈，用小 TP、大 batch 提吞吐。`);
+    if (c.mode === 'disagg') out.push(`P/D 比例 ${c.prefill.workersPerReplica}:${c.decode.workersPerReplica} 由 prefill / decode 各自吞吐决定；ISL 变长时 P 侧要同比增加。`);
+    if (c.mode === 'agg') out.push('聚合模式依赖 chunked prefill；QPS 上升或 ISL 变长时 prefill 会挤占 decode 时间片，届时 P/D 分离更省卡。');
+    if (Math.max(p.gpus, d.gpus) > g.scaleUpDomain) out.push(`Worker 超出 ${g.scaleUpDomain} 卡 scale-up 域，EP all-to-all 走 RDMA；需要 DeepEP 类低延迟通信库与双 micro-batch 重叠。`);
+    if (c.decode.batch > 512) out.push(`Decode 并发 ${c.decode.batch} 较大，确认引擎的 max_num_seqs / CUDA Graph batch 档位覆盖到这个量级。`);
+    return out;
+  }
+
+  function render() {
+    showModelInfo();
+    const m = P.MODELS[$('model').value];
+    const g = gpu();
+    const req = {
+      model: m, gpu: g, engine: engine(), quant: quant(), mode: $('mode').value,
+      workload: { isl: num('isl'), osl: num('osl'), qps: num('qps'), ttftMs: num('ttft'), tpotMs: num('tpot') },
+    };
+    const mw = +$('maxw').value; if (mw) req.maxGpusPerWorker = mw;
+    const r = P.plan(req);
+    const st = $('status');
+    if (!r.feasible) {
+      st.className = 'ip-status bad'; st.textContent = '无可行配置：' + r.reason;
+      $('result').innerHTML = r.warnings.length ? `<ul class="ip-warn">${r.warnings.map((w) => `<li>${w}</li>`).join('')}</ul>` : '';
+      $('cands').innerHTML = ''; return;
+    }
+    const b = r.best;
+    st.className = 'ip-status ok';
+    st.textContent = `推荐：${b.mode === 'agg' ? '聚合部署' : 'P/D 分离'}，共 ${b.totalGpus} 张 ${g.name}，预计可承载 ${b.predicted.qpsCapacity.toFixed(1)} QPS。`;
+    const pool = (title, p, extra) => `<div class="ip-pool"><h3>${title}</h3><div class="par">${par(p.worker)}</div><div>每副本 ${p.workersPerReplica} 个 worker · ${extra}</div></div>`;
+    const pools = b.mode === 'agg'
+      ? pool('Agg worker（prefill + decode 混跑）', b.prefill, `decode 并发 ≈ ${b.decode.batch}`)
+      : pool('Prefill worker', b.prefill, `每 worker 同时 ${b.prefill.batch} 个请求`) + pool('Decode worker', b.decode, `并发上限 ${b.decode.batch} 序列`);
+    const t = tips(b, g, m);
+    $('result').innerHTML = `
+      <div class="ip-kpis">
+        <div class="ip-kpi"><div class="k">总卡数</div><div class="v">${b.totalGpus}</div><div class="s">${Math.ceil(b.totalGpus / Math.min(8, g.scaleUpDomain))} 台 ${Math.min(8, g.scaleUpDomain)} 卡机</div></div>
+        <div class="ip-kpi"><div class="k">副本</div><div class="v">${shape(b)}</div><div class="s">${b.mode === 'agg' ? '每副本 1 个 worker' : '副本 = 最小 xPyD 单元'}</div></div>
+        <div class="ip-kpi"><div class="k">预测 TTFT</div><div class="v">${b.predicted.ttftMs.toFixed(0)}<small> ms</small></div><div class="s">上限 ${req.workload.ttftMs} ms</div></div>
+        <div class="ip-kpi"><div class="k">预测 TPOT</div><div class="v">${b.predicted.tpotMs.toFixed(1)}<small> ms</small></div><div class="s">上限 ${req.workload.tpotMs} ms</div></div>
+      </div>
+      <div class="ip-pools">${pools}</div>
+      ${r.warnings.length ? `<ul class="ip-warn">${r.warnings.map((w) => `<li>${w}</li>`).join('')}</ul>` : ''}
+      ${t.length ? `<h2 style="font-size:1rem;margin:.6rem 0 .3rem">经验建议</h2><ul class="ip-tips">${t.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}`;
+    const rows = r.candidates.map((c, i) => `<tr class="${i === 0 ? 'best' : ''}">
+      <td>${c.mode}</td><td>${c.totalGpus}</td><td class="l">${shape(c)}</td>
+      <td class="l">${par(c.prefill.worker)}</td><td class="l">${c.mode === 'agg' ? '—' : par(c.decode.worker)}</td>
+      <td>${c.decode.batch}</td><td>${c.predicted.ttftMs.toFixed(0)}</td><td>${c.predicted.tpotMs.toFixed(1)}</td>
+      <td>${c.predicted.qpsCapacity.toFixed(1)}</td><td>${(c.predicted.qpsCapacity / c.totalGpus).toFixed(3)}</td></tr>`).join('');
+    $('cands').innerHTML = `<tr><th>模式</th><th>总卡</th><th>副本</th><th>Prefill / Agg worker</th><th>Decode worker</th><th>decode 并发</th><th>TTFT ms</th><th>TPOT ms</th><th>QPS 容量</th><th>QPS/卡</th></tr>${rows}`;
+  }
+
+  $('model').addEventListener('change', () => { loadModel(); render(); });
+  $('engine').addEventListener('change', () => { loadEngine(); render(); });
+  $('gpu').addEventListener('change', () => { loadGpu(); render(); });
+  document.querySelectorAll('aside input, aside select').forEach((el) => {
+    if (!['model', 'engine', 'gpu'].includes(el.id)) el.addEventListener('input', render);
+  });
+  loadModel(); loadEngine(); loadGpu(); render();
+})();
+</script>
+<script src="/assets/portal.js?v=aiinfra7"></script>
+</body></html>
